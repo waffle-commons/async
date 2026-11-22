@@ -98,18 +98,20 @@ public function __construct(
 public function defer(DeferredTaskInterface $task): void; // throws DeferralBudgetExceededException at the ceiling
 public function run(): void;                               // snapshot, clear, then drain each task in its own Fiber
 public function pending(): int;                            // tasks currently queued this request
-public function reset(): void;                             // worker reset: empty the pending queue
+public function reset(): void;                             // worker reset: empty the queue, restore the budget
 ```
 
 - **Budget guard.** A `$budget` below `1` throws `InvalidBudgetException` at construction — a budget that
   rejects every deferral is a programming error, refused eagerly. `DEFAULT_BUDGET` is `64`.
-- **`defer()`** appends to a request-scoped `list<DeferredTaskInterface>`; once `pending() >= $budget` it
-  throws `DeferralBudgetExceededException` instead of enqueuing — the explicit signal to move the workload to
-  a real queue or broker.
+- **`defer()`** appends to a request-scoped `list<DeferredTaskInterface>`; once `$budget` deferrals have been
+  accepted since the last `reset()` — counted across every drain round of `run()`, not per round — it throws
+  `DeferralBudgetExceededException` instead of enqueuing — the explicit signal to move the workload to a real
+  queue or broker.
 - **`run()`** drains in rounds: each round snapshots the pending queue and clears it *before* draining, so a
   task that itself defers another task cannot grow the round being drained; the new task runs in the next
-  round. After `DeferredTaskRunner::MAX_ROUNDS` (`8`) rounds, any task still pending is reported with a
-  `warning` and left for `reset()`.
+  round, drawing on the same budget, so one request runs at most `$budget` tasks in all. A deferral refused
+  from inside a task is that task's failure (logged at `error`). After `DeferredTaskRunner::MAX_ROUNDS` (`8`)
+  rounds, any task still pending is reported with a `warning` and left for `reset()`.
 - **Fiber lifecycle, per task.** The runner `start()`s the task's `Fiber`; if it is not terminated it is
   `resume()`d **exactly once** — the single cooperative resume, there is no scheduler loop. If it is *still*
   not terminated it is abandoned with a `warning` log. The Fiber is then force-destroyed (`unset`) inside the
@@ -118,8 +120,8 @@ public function reset(): void;                             // worker reset: empt
 - **Failure isolation.** Any `\Throwable` from a task is caught and logged at `error` level using
   `DeferredTaskInterface::name()` as the label (the task's class when `name()` itself throws); siblings
   continue running.
-- **`reset()`** empties the pending queue — the only request-scoped state — so deferred work never bleeds
-  across the FrankenPHP worker boundary.
+- **`reset()`** empties the pending queue and restores the budget — the only request-scoped state — so
+  deferred work never bleeds across the FrankenPHP worker boundary.
 
 ## 🧵 Worker safety
 

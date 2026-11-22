@@ -34,9 +34,9 @@ use function count;
  * terminated it is abandoned with a warning (heavy/long work belongs in a real
  * queue, not the per-request deferral budget).
  *
- * Worker-safety: the pending queue is the only request-scoped state, so the
- * runner implements {@see ResettableInterface} DIRECTLY and the kernel empties it
- * after every request (`wfl igor` 0 KO).
+ * Worker-safety: the pending queue and the count of accepted deferrals are the
+ * only request-scoped state, so the runner implements {@see ResettableInterface}
+ * DIRECTLY and the kernel clears both after every request (`wfl igor` 0 KO).
  */
 final class DeferredTaskRunner implements TaskRunnerInterface, ResettableInterface
 {
@@ -47,6 +47,8 @@ final class DeferredTaskRunner implements TaskRunnerInterface, ResettableInterfa
      * Drain rounds per {@see self::run()}: tasks deferred while a round runs are
      * drained in the next round, up to this many rounds; any still pending after
      * the last one are reported with a warning and left for {@see self::reset()}.
+     * Every round draws on the same per-request budget, so a run executes at
+     * most `$budget` tasks in all.
      */
     public const int MAX_ROUNDS = 8;
 
@@ -54,7 +56,14 @@ final class DeferredTaskRunner implements TaskRunnerInterface, ResettableInterfa
     private array $pending = [];
 
     /**
-     * @param int $budget Hard ceiling on tasks deferred per request (>= 1).
+     * Deferrals accepted since the last {@see self::reset()}, across every drain
+     * round: the budget is one ceiling per request, not one per round.
+     */
+    private int $accepted = 0;
+
+    /**
+     * @param int $budget Hard ceiling on tasks deferred per request (>= 1),
+     *        counted across every drain round of {@see self::run()}.
      *
      * @throws InvalidBudgetException When $budget is below 1 — a budget that
      *         rejects every deferral is a programming error, refused eagerly
@@ -72,10 +81,11 @@ final class DeferredTaskRunner implements TaskRunnerInterface, ResettableInterfa
     #[\Override]
     public function defer(DeferredTaskInterface $task): void
     {
-        if (count($this->pending) >= $this->budget) {
+        if ($this->accepted >= $this->budget) {
             throw new DeferralBudgetExceededException($this->budget);
         }
 
+        ++$this->accepted;
         $this->pending[] = $task;
     }
 
@@ -114,6 +124,7 @@ final class DeferredTaskRunner implements TaskRunnerInterface, ResettableInterfa
     public function reset(): void
     {
         $this->pending = [];
+        $this->accepted = 0;
     }
 
     /**

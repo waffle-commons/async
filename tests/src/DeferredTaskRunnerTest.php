@@ -255,6 +255,38 @@ final class DeferredTaskRunnerTest extends AbstractTestCase
         self::assertSame(0, $runner->pending());
     }
 
+    public function testBudgetIsOneCeilingAcrossDrainRounds(): void
+    {
+        $logger = new RecordingLogger();
+        $runner = new DeferredTaskRunner(budget: 3, logger: $logger);
+        $task = new ReDeferringTask($runner);
+        $runner->defer($task);
+
+        $runner->run();
+
+        // Three deferrals in all (the first plus two re-deferrals); the fourth is
+        // refused inside the task, which the runner logs as that task's failure.
+        self::assertSame(3, $task->runs);
+        self::assertSame(0, $runner->pending());
+        $errors = $logger->recordsAtLevel(LogLevel::ERROR);
+        self::assertCount(1, $errors);
+        self::assertSame('again', $errors[0]['context']['task'] ?? null);
+        self::assertInstanceOf(DeferralBudgetExceededException::class, $errors[0]['context']['exception'] ?? null);
+        self::assertSame([], $logger->recordsAtLevel(LogLevel::WARNING));
+
+        // The request's budget stays spent until reset().
+        try {
+            $runner->defer($task);
+            self::fail('Expected the spent budget to refuse a deferral after run().');
+        } catch (DeferralBudgetExceededException $exception) {
+            self::assertSame(3, $exception->budget());
+        }
+
+        $runner->reset();
+        $runner->defer($task);
+        self::assertSame(1, $runner->pending());
+    }
+
     public function testNonPositiveBudgetIsRejectedAtConstruction(): void
     {
         try {
