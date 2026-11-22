@@ -15,6 +15,7 @@ Released in lockstep with the Waffle Commons umbrella tag.
 
 ### Fixed
 - M-api-async-09: `DeferredTaskRunner::run()` no longer drops the remaining tasks when a task's `name()` throws (the task is labelled by its class), and tasks deferred during `run()` now run in follow-up rounds, bounded by the new `MAX_ROUNDS` constant, instead of being discarded silently.
+- M-api-async-10: the `DeferredTaskRunner` docblock and the README no longer call the per-task Fiber an isolation boundary; failure containment comes from the try/catch, the Fiber only allows one cooperative suspension.
 
 ### Deprecated
 - M-api-async-14: `InvalidBudgetException::budget()`; read the new `public readonly int $budget` property instead. The method is removed in 1.0.0-RC1.

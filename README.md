@@ -15,8 +15,8 @@ Waffle Async Component
 
 A bounded, worker-safe runner that lifts short post-response work — mail delivery, webhook fan-out, audit
 writes — out of the user-perceived latency path. Tasks deferred during a request run **after the response is
-flushed to FrankenPHP but before the worker accepts its next request**, each inside its own native `Fiber` for
-failure isolation. This is *finish-request deferral*, **not** background processing: the work runs on the same
+flushed to FrankenPHP but before the worker accepts its next request**, each inside its own native `Fiber`
+under a `try`/`catch` that contains its failure. This is *finish-request deferral*, **not** background processing: the work runs on the same
 single worker thread, sequentially, under a hard per-request budget.
 
 > The concurrent half of RFC-015 — outbound HTTP fan-out via `ConcurrentClientInterface` — ships in
@@ -81,7 +81,7 @@ function placeOrder(TaskRunnerInterface $runner): ResponseInterface
     $runner->defer(new SendReceiptTask($logger, $orderId)); // queued, not run yet
 
     return jsonResponse(['pending' => $runner->pending()]);
-    // ── response flushed ── then run() executes SendReceiptTask in an isolated Fiber.
+    // ── response flushed ── then run() executes SendReceiptTask in its own Fiber.
 }
 ```
 
@@ -126,8 +126,10 @@ public function reset(): void;                             // worker reset: empt
 `DeferredTaskRunner`'s pending queue is the only request-scoped state. It implements `ResettableInterface`
 **directly** (igor-php requires the direct declaration, not one inherited transitively via
 `TaskRunnerInterface`), and the kernel calls `reset()` after every request so no deferred work ever crosses
-the worker boundary (`wfl igor` 0 KO). Fibers here are a **failure-isolation boundary, not a thread pool** —
-there is exactly one OS thread; two deferred tasks never run *simultaneously*, they run one after another
+the worker boundary (`wfl igor` 0 KO). Fibers here are **not an isolation boundary and not a thread pool**:
+a task's Fiber shares the heap, the globals and the object graph with the worker, failure containment comes
+from the `try`/`catch` around it, and the Fiber only lets a task suspend once without a `FiberError`. There is
+exactly one OS thread; two deferred tasks never run *simultaneously*, they run one after another
 during finish-request.
 
 Finish-request deferral is deliberately **not** background processing: it trades a slice of worker throughput
@@ -149,7 +151,7 @@ kernel package wires:
 ## 🐘 PHP 8.5 features used
 
 - `final class DeferredTaskRunner` with promoted, `readonly` constructor properties (`$budget`, `$logger`).
-- Native `Fiber` as a per-task isolation boundary (`start()` / `resume()` / `isTerminated()`).
+- Native `Fiber` per task, for one cooperative suspension point (`start()` / `resume()` / `isTerminated()`).
 - `public const int DEFAULT_BUDGET` — typed class constant.
 - `#[\Override]` on every interface implementation.
 

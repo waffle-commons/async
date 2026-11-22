@@ -22,11 +22,14 @@ use function count;
  * Tasks deferred during a request via {@see self::defer()} accumulate in a
  * request-scoped queue under a bounded budget; the finish-request listener calls
  * {@see self::run()} after the response is flushed. Each task runs inside its own
- * {@see Fiber} so it executes in isolation and a thrown failure is caught and
- * logged without aborting the remaining tasks.
+ * {@see Fiber} under a try/catch: a thrown failure is caught and logged without
+ * aborting the remaining tasks.
  *
- * **Cooperative model.** Fibers here are an isolation boundary, not a scheduler:
- * tasks are expected to run to completion synchronously. A task that suspends is
+ * **Cooperative model.** The Fiber is not an isolation boundary and not a
+ * scheduler: it shares the heap, the globals and the object graph with the
+ * caller, and failure containment comes from the try/catch alone. What the Fiber
+ * adds is that a task may call `Fiber::suspend()` without a `FiberError`. Tasks
+ * are expected to run to completion synchronously. A task that suspends is
  * resumed once to let it finish a single suspension point; if it still has not
  * terminated it is abandoned with a warning (heavy/long work belongs in a real
  * queue, not the per-request deferral budget).
@@ -114,7 +117,7 @@ final class DeferredTaskRunner implements TaskRunnerInterface, ResettableInterfa
     }
 
     /**
-     * Run one task inside an isolated Fiber, containing any failure.
+     * Run one task inside its own Fiber, containing any failure in the try/catch.
      *
      * The Fiber's ENTIRE lifecycle — start, the single cooperative resume, and
      * its destruction — happens inside the try/catch. An abandoned Fiber that is
