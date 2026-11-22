@@ -261,6 +261,7 @@ final class DeferredTaskRunnerTest extends AbstractTestCase
             new DeferredTaskRunner(budget: 0);
             self::fail('Expected a budget of 0 to be rejected.');
         } catch (InvalidBudgetException $exception) {
+            self::assertSame(0, $exception->budget);
             self::assertSame(0, $exception->budget());
             self::assertStringContainsString('at least one', $exception->getMessage());
         }
@@ -269,7 +270,7 @@ final class DeferredTaskRunnerTest extends AbstractTestCase
             new DeferredTaskRunner(budget: -5);
             self::fail('Expected a negative budget to be rejected.');
         } catch (InvalidBudgetException $exception) {
-            self::assertSame(-5, $exception->budget());
+            self::assertSame(-5, $exception->budget);
         }
     }
 

@@ -35,7 +35,7 @@ composer require waffle-commons/async
 | :--- | :--- |
 | `Waffle\Commons\Async\DeferredTaskRunner` | `final` runner implementing `TaskRunnerInterface` **and** `ResettableInterface` (declared directly, as `igor-php` requires). Holds the request-scoped pending queue. |
 | `Waffle\Commons\Async\Exception\DeferralBudgetExceededException` | Thrown by `defer()` once the per-request budget is exhausted. Implements the contract `DeferralBudgetExceededExceptionInterface`; exposes `budget(): int`. |
-| `Waffle\Commons\Async\Exception\InvalidBudgetException` | Thrown at construction when `$budget < 1`. Implements the contract `AsyncExceptionInterface`; exposes `budget(): int`. |
+| `Waffle\Commons\Async\Exception\InvalidBudgetException` | Thrown at construction when `$budget < 1`. Implements the contract `AsyncExceptionInterface`; exposes the rejected value as `public readonly int $budget` (`budget(): int` is deprecated since `0.1.0-beta8`). |
 
 The contracts — `Waffle\Commons\Contracts\Async\TaskRunnerInterface`, `DeferredTaskInterface`,
 `Exception\AsyncExceptionInterface`, `Exception\DeferralBudgetExceededExceptionInterface` — live in
