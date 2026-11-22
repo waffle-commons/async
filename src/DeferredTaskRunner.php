@@ -40,6 +40,13 @@ final class DeferredTaskRunner implements TaskRunnerInterface, ResettableInterfa
     /** Default per-request deferral budget. */
     public const int DEFAULT_BUDGET = 64;
 
+    /**
+     * Drain rounds per {@see self::run()}: tasks deferred while a round runs are
+     * drained in the next round, up to this many rounds; any still pending after
+     * the last one are reported with a warning and left for {@see self::reset()}.
+     */
+    public const int MAX_ROUNDS = 8;
+
     /** @var list<DeferredTaskInterface> */
     private array $pending = [];
 
@@ -72,13 +79,25 @@ final class DeferredTaskRunner implements TaskRunnerInterface, ResettableInterfa
     #[\Override]
     public function run(): void
     {
-        // Snapshot then clear so a task that defers another task does not grow
-        // the queue we are draining (and the queue is empty if run() throws).
-        $tasks = $this->pending;
-        $this->pending = [];
+        for ($round = 0; $round < self::MAX_ROUNDS && $this->pending !== []; ++$round) {
+            // Snapshot then clear so a task that defers another task does not grow
+            // the round being drained: it runs in the next round instead.
+            $tasks = $this->pending;
+            $this->pending = [];
 
-        foreach ($tasks as $task) {
-            $this->runOne($task);
+            foreach ($tasks as $task) {
+                $this->runOne($task);
+            }
+        }
+
+        if ($this->pending !== []) {
+            $this->logger->warning(
+                '{pending} deferred task(s) were still pending after {rounds} drain rounds and will be discarded at reset; a task keeps deferring new work.',
+                [
+                    'pending' => count($this->pending),
+                    'rounds' => self::MAX_ROUNDS,
+                ],
+            );
         }
     }
 
@@ -128,7 +147,7 @@ final class DeferredTaskRunner implements TaskRunnerInterface, ResettableInterfa
                 $this->logger->warning(
                     'Deferred task "{task}" was still suspended after its single cooperative resume and was abandoned; move long-running work to a real queue.',
                     [
-                        'task' => $task->name(),
+                        'task' => self::nameOf($task),
                     ],
                 );
             }
@@ -140,10 +159,23 @@ final class DeferredTaskRunner implements TaskRunnerInterface, ResettableInterfa
         } catch (Throwable $error) {
             // Isolate per-task failure so one task cannot abort its siblings.
             $this->logger->error('Deferred task "{task}" failed: {message}', [
-                'task' => $task->name(),
+                'task' => self::nameOf($task),
                 'message' => $error->getMessage(),
                 'exception' => $error,
             ]);
+        }
+    }
+
+    /**
+     * The task's log label, never throwing: a task whose name() fails is labelled
+     * by its class, so the failure cannot escape runOne() and drop its siblings.
+     */
+    private static function nameOf(DeferredTaskInterface $task): string
+    {
+        try {
+            return $task->name();
+        } catch (Throwable) {
+            return $task::class;
         }
     }
 }
