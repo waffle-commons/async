@@ -19,14 +19,19 @@ use function sprintf;
  */
 final class InvalidBudgetException extends InvalidArgumentException implements AsyncExceptionInterface
 {
+    /**
+     * @param int $budget The rejected (non-positive) budget that was supplied.
+     */
     public function __construct(
-        private readonly int $budget,
+        public readonly int $budget,
     ) {
         parent::__construct(sprintf('A deferral budget must allow at least one task, got %d.', $budget));
     }
 
     /**
      * The rejected (non-positive) budget that was supplied.
+     *
+     * @deprecated since 0.1.0-beta8, read the {@see self::$budget} property instead; removed in 1.0.0-RC1.
      */
     public function budget(): int
     {

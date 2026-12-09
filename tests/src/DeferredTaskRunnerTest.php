@@ -13,6 +13,8 @@ use Waffle\Commons\Async\Exception\DeferralBudgetExceededException;
 use Waffle\Commons\Async\Exception\InvalidBudgetException;
 use WaffleTests\Commons\Async\Fixture\RecordingLogger;
 use WaffleTests\Commons\Async\Fixture\RecordingTask;
+use WaffleTests\Commons\Async\Fixture\ReDeferringTask;
+use WaffleTests\Commons\Async\Fixture\ThrowingNameTask;
 use WaffleTests\Commons\Async\Fixture\ThrowingOnDestruct;
 
 #[CoversClass(DeferredTaskRunner::class)]
@@ -179,12 +181,119 @@ final class DeferredTaskRunnerTest extends AbstractTestCase
         self::assertStringContainsString(ThrowingOnDestruct::MESSAGE, (string) ($error['context']['message'] ?? ''));
     }
 
+    public function testThrowingTaskNameDoesNotDropLaterTasks(): void
+    {
+        $logger = new RecordingLogger();
+        $ran = [];
+        $runner = new DeferredTaskRunner(logger: $logger);
+        $runner->defer(new ThrowingNameTask(static function (): void {
+            throw new \RuntimeException('task blew up');
+        }));
+        $runner->defer(new ThrowingNameTask(static function (): void {
+            Fiber::suspend();
+            Fiber::suspend();
+        }));
+        foreach (['after-1', 'after-2'] as $name) {
+            $runner->defer(new RecordingTask($name, static function () use (&$ran, $name): void {
+                $ran[] = $name;
+            }));
+        }
+
+        $runner->run();
+
+        // Every later task still ran, and both failures were logged under a fallback label.
+        self::assertSame(['after-1', 'after-2'], $ran);
+        self::assertSame(0, $runner->pending());
+        $errors = $logger->recordsAtLevel(LogLevel::ERROR);
+        self::assertCount(1, $errors);
+        self::assertSame(ThrowingNameTask::class, $errors[0]['context']['task'] ?? null);
+        self::assertSame('task blew up', $errors[0]['context']['message'] ?? null);
+        $warnings = $logger->recordsAtLevel(LogLevel::WARNING);
+        self::assertCount(1, $warnings);
+        self::assertSame(ThrowingNameTask::class, $warnings[0]['context']['task'] ?? null);
+    }
+
+    public function testTaskDeferredDuringRunIsRunInAFollowUpRound(): void
+    {
+        $ran = [];
+        $runner = new DeferredTaskRunner();
+        $runner->defer(new RecordingTask('parent', static function () use (&$ran, $runner): void {
+            $ran[] = 'parent';
+            $runner->defer(new RecordingTask('child', static function () use (&$ran): void {
+                $ran[] = 'child';
+            }));
+        }));
+        $runner->defer(new RecordingTask('sibling', static function () use (&$ran): void {
+            $ran[] = 'sibling';
+        }));
+
+        $runner->run();
+
+        // The child runs after the whole first round, not while it is drained.
+        self::assertSame(['parent', 'sibling', 'child'], $ran);
+        self::assertSame(0, $runner->pending());
+    }
+
+    public function testEndlessReDeferralIsBoundedAndReported(): void
+    {
+        $logger = new RecordingLogger();
+        $runner = new DeferredTaskRunner(logger: $logger);
+        $task = new ReDeferringTask($runner);
+        $runner->defer($task);
+
+        $runner->run();
+
+        // One run per round, then the remainder is reported and left for reset().
+        self::assertSame(DeferredTaskRunner::MAX_ROUNDS, $task->runs);
+        self::assertSame(1, $runner->pending());
+        $warnings = $logger->recordsAtLevel(LogLevel::WARNING);
+        self::assertCount(1, $warnings);
+        self::assertSame(1, $warnings[0]['context']['pending'] ?? null);
+        self::assertSame(DeferredTaskRunner::MAX_ROUNDS, $warnings[0]['context']['rounds'] ?? null);
+
+        $runner->reset();
+        self::assertSame(0, $runner->pending());
+    }
+
+    public function testBudgetIsOneCeilingAcrossDrainRounds(): void
+    {
+        $logger = new RecordingLogger();
+        $runner = new DeferredTaskRunner(budget: 3, logger: $logger);
+        $task = new ReDeferringTask($runner);
+        $runner->defer($task);
+
+        $runner->run();
+
+        // Three deferrals in all (the first plus two re-deferrals); the fourth is
+        // refused inside the task, which the runner logs as that task's failure.
+        self::assertSame(3, $task->runs);
+        self::assertSame(0, $runner->pending());
+        $errors = $logger->recordsAtLevel(LogLevel::ERROR);
+        self::assertCount(1, $errors);
+        self::assertSame('again', $errors[0]['context']['task'] ?? null);
+        self::assertInstanceOf(DeferralBudgetExceededException::class, $errors[0]['context']['exception'] ?? null);
+        self::assertSame([], $logger->recordsAtLevel(LogLevel::WARNING));
+
+        // The request's budget stays spent until reset().
+        try {
+            $runner->defer($task);
+            self::fail('Expected the spent budget to refuse a deferral after run().');
+        } catch (DeferralBudgetExceededException $exception) {
+            self::assertSame(3, $exception->budget());
+        }
+
+        $runner->reset();
+        $runner->defer($task);
+        self::assertSame(1, $runner->pending());
+    }
+
     public function testNonPositiveBudgetIsRejectedAtConstruction(): void
     {
         try {
             new DeferredTaskRunner(budget: 0);
             self::fail('Expected a budget of 0 to be rejected.');
         } catch (InvalidBudgetException $exception) {
+            self::assertSame(0, $exception->budget);
             self::assertSame(0, $exception->budget());
             self::assertStringContainsString('at least one', $exception->getMessage());
         }
@@ -192,8 +301,8 @@ final class DeferredTaskRunnerTest extends AbstractTestCase
         try {
             new DeferredTaskRunner(budget: -5);
             self::fail('Expected a negative budget to be rejected.');
-        } catch (InvalidBudgetException $exception) {
-            self::assertSame(-5, $exception->budget());
+        } catch (InvalidBudgetException $negative) {
+            self::assertSame(-5, $negative->budget);
         }
     }
 

@@ -22,29 +22,48 @@ use function count;
  * Tasks deferred during a request via {@see self::defer()} accumulate in a
  * request-scoped queue under a bounded budget; the finish-request listener calls
  * {@see self::run()} after the response is flushed. Each task runs inside its own
- * {@see Fiber} so it executes in isolation and a thrown failure is caught and
- * logged without aborting the remaining tasks.
+ * {@see Fiber} under a try/catch: a thrown failure is caught and logged without
+ * aborting the remaining tasks.
  *
- * **Cooperative model.** Fibers here are an isolation boundary, not a scheduler:
- * tasks are expected to run to completion synchronously. A task that suspends is
+ * **Cooperative model.** The Fiber is not an isolation boundary and not a
+ * scheduler: it shares the heap, the globals and the object graph with the
+ * caller, and failure containment comes from the try/catch alone. What the Fiber
+ * adds is that a task may call `Fiber::suspend()` without a `FiberError`. Tasks
+ * are expected to run to completion synchronously. A task that suspends is
  * resumed once to let it finish a single suspension point; if it still has not
  * terminated it is abandoned with a warning (heavy/long work belongs in a real
  * queue, not the per-request deferral budget).
  *
- * Worker-safety: the pending queue is the only request-scoped state, so the
- * runner implements {@see ResettableInterface} DIRECTLY and the kernel empties it
- * after every request (`wfl igor` 0 KO).
+ * Worker-safety: the pending queue and the count of accepted deferrals are the
+ * only request-scoped state, so the runner implements {@see ResettableInterface}
+ * DIRECTLY and the kernel clears both after every request (`wfl igor` 0 KO).
  */
 final class DeferredTaskRunner implements TaskRunnerInterface, ResettableInterface
 {
     /** Default per-request deferral budget. */
     public const int DEFAULT_BUDGET = 64;
 
+    /**
+     * Drain rounds per {@see self::run()}: tasks deferred while a round runs are
+     * drained in the next round, up to this many rounds; any still pending after
+     * the last one are reported with a warning and left for {@see self::reset()}.
+     * Every round draws on the same per-request budget, so a run executes at
+     * most `$budget` tasks in all.
+     */
+    public const int MAX_ROUNDS = 8;
+
     /** @var list<DeferredTaskInterface> */
     private array $pending = [];
 
     /**
-     * @param int $budget Hard ceiling on tasks deferred per request (>= 1).
+     * Deferrals accepted since the last {@see self::reset()}, across every drain
+     * round: the budget is one ceiling per request, not one per round.
+     */
+    private int $accepted = 0;
+
+    /**
+     * @param int $budget Hard ceiling on tasks deferred per request (>= 1),
+     *        counted across every drain round of {@see self::run()}.
      *
      * @throws InvalidBudgetException When $budget is below 1 — a budget that
      *         rejects every deferral is a programming error, refused eagerly
@@ -62,23 +81,36 @@ final class DeferredTaskRunner implements TaskRunnerInterface, ResettableInterfa
     #[\Override]
     public function defer(DeferredTaskInterface $task): void
     {
-        if (count($this->pending) >= $this->budget) {
+        if ($this->accepted >= $this->budget) {
             throw new DeferralBudgetExceededException($this->budget);
         }
 
+        ++$this->accepted;
         $this->pending[] = $task;
     }
 
     #[\Override]
     public function run(): void
     {
-        // Snapshot then clear so a task that defers another task does not grow
-        // the queue we are draining (and the queue is empty if run() throws).
-        $tasks = $this->pending;
-        $this->pending = [];
+        for ($round = 0; $round < self::MAX_ROUNDS && $this->pending !== []; ++$round) {
+            // Snapshot then clear so a task that defers another task does not grow
+            // the round being drained: it runs in the next round instead.
+            $tasks = $this->pending;
+            $this->pending = [];
 
-        foreach ($tasks as $task) {
-            $this->runOne($task);
+            foreach ($tasks as $task) {
+                $this->runOne($task);
+            }
+        }
+
+        if ($this->pending !== []) {
+            $this->logger->warning(
+                '{pending} deferred task(s) were still pending after {rounds} drain rounds and will be discarded at reset; a task keeps deferring new work.',
+                [
+                    'pending' => count($this->pending),
+                    'rounds' => self::MAX_ROUNDS,
+                ],
+            );
         }
     }
 
@@ -92,10 +124,11 @@ final class DeferredTaskRunner implements TaskRunnerInterface, ResettableInterfa
     public function reset(): void
     {
         $this->pending = [];
+        $this->accepted = 0;
     }
 
     /**
-     * Run one task inside an isolated Fiber, containing any failure.
+     * Run one task inside its own Fiber, containing any failure in the try/catch.
      *
      * The Fiber's ENTIRE lifecycle — start, the single cooperative resume, and
      * its destruction — happens inside the try/catch. An abandoned Fiber that is
@@ -128,7 +161,7 @@ final class DeferredTaskRunner implements TaskRunnerInterface, ResettableInterfa
                 $this->logger->warning(
                     'Deferred task "{task}" was still suspended after its single cooperative resume and was abandoned; move long-running work to a real queue.',
                     [
-                        'task' => $task->name(),
+                        'task' => self::nameOf($task),
                     ],
                 );
             }
@@ -140,10 +173,23 @@ final class DeferredTaskRunner implements TaskRunnerInterface, ResettableInterfa
         } catch (Throwable $error) {
             // Isolate per-task failure so one task cannot abort its siblings.
             $this->logger->error('Deferred task "{task}" failed: {message}', [
-                'task' => $task->name(),
+                'task' => self::nameOf($task),
                 'message' => $error->getMessage(),
                 'exception' => $error,
             ]);
+        }
+    }
+
+    /**
+     * The task's log label, never throwing: a task whose name() fails is labelled
+     * by its class, so the failure cannot escape runOne() and drop its siblings.
+     */
+    private static function nameOf(DeferredTaskInterface $task): string
+    {
+        try {
+            return $task->name();
+        } catch (Throwable) {
+            return $task::class;
         }
     }
 }
