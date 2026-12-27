@@ -33,6 +33,7 @@ final class InvalidBudgetException extends InvalidArgumentException implements A
      *
      * @deprecated since 0.1.0-beta8, read the {@see self::$budget} property instead; removed in 1.0.0-RC1.
      */
+    #[\Deprecated(message: 'read the $budget property', since: '0.1.0-beta8')]
     public function budget(): int
     {
         return $this->budget;

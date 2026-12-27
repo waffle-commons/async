@@ -19,7 +19,7 @@ Released in lockstep with the Waffle Commons umbrella tag.
 - M-api-async-10: the `DeferredTaskRunner` docblock and the README no longer call the per-task Fiber an isolation boundary; failure containment comes from the try/catch, the Fiber only allows one cooperative suspension.
 
 ### Deprecated
-- M-api-async-14: `InvalidBudgetException::budget()`; read the new `public readonly int $budget` property instead. The method is removed in 1.0.0-RC1.
+- M-api-async-14: `InvalidBudgetException::budget()`; read the new `public readonly int $budget` property instead. The method carries the native `#[\Deprecated]` attribute and is removed in 1.0.0-RC1.
 
 ### Changed
 - CI: TruffleHog v3.100.1 (pinned with its `version:` input), igor-php 0.11.0 (pinned for every step of the igor job), Composer 2.11.2 and the Codecov CLI v11.3.2, each a fixed release.

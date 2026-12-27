@@ -6,6 +6,7 @@ namespace WaffleTests\Commons\Async;
 
 use Fiber;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\IgnoreDeprecations;
 use Psr\Log\LoggerInterface;
 use Psr\Log\LogLevel;
 use Waffle\Commons\Async\DeferredTaskRunner;
@@ -287,6 +288,17 @@ final class DeferredTaskRunnerTest extends AbstractTestCase
         self::assertSame(1, $runner->pending());
     }
 
+    /**
+     * @deprecated since 0.1.0-beta8: tests the deprecated InvalidBudgetException::budget() (B15); removed with it in 1.0.0-RC1
+     */
+    #[IgnoreDeprecations]
+    public function testTheDeprecatedBudgetGetterStillReadsTheProperty(): void
+    {
+        $this->expectUserDeprecationMessageMatches('/budget\(\) is deprecated since 0\.1\.0-beta8/');
+
+        self::assertSame(0, new InvalidBudgetException(0)->budget());
+    }
+
     public function testNonPositiveBudgetIsRejectedAtConstruction(): void
     {
         try {
@@ -294,7 +306,6 @@ final class DeferredTaskRunnerTest extends AbstractTestCase
             self::fail('Expected a budget of 0 to be rejected.');
         } catch (InvalidBudgetException $exception) {
             self::assertSame(0, $exception->budget);
-            self::assertSame(0, $exception->budget());
             self::assertStringContainsString('at least one', $exception->getMessage());
         }
 
